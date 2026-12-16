@@ -7,6 +7,61 @@ All notable changes to this project will be documented in this file. It uses the
   [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
     "Semantic Versioning 2.0.0"
 
+## [v0.20.0] — 2026-12-15
+
+### ⚡ Improvements
+
+*   Improved and greatly simplified filter comparison to require far fewer
+    steps, return sooner for invalid comparisons, and to adhere more closely
+    to [RFC 9535] (#57).
+*   Added `IsRelative()` and `Selectors()` accessors to `SingularQueryExpr`,
+    as well as `Left()`, `Right()`, and `Op()` accessors to `CompExpr`.
+    Thanks to @thatliuser for the PR (#48)!
+
+### 🐞 Bug Fixes
+
+*   Fixed rejection of uppercase `E` for exponents. Thanks to Anamul Hoque
+    Emtiaj for the report (#42) and Mausumi Ghadei for the fix (#49).
+*   Fixed parsing of invalid slices to properly raise an error. Thanks to
+    Anamul Hoque Emtiaj for the report (#41) and Mausumi Ghadei for the fix
+    (#50).
+*   Fixed the missing recognition of `true`, `false` and `null` as valid
+    selector names for descendants selectors (e.g., `$..true`). Thanks to
+    Anamul Hoque Emtiaj for the report (#40).
+*   Fixed failure to parse a path expression with spaces (e.g., `@ .x`) on the
+    right hand side of a filter expression. Thanks to Anamul Hoque Emtiaj for
+    the report (#43).
+*   Fixed the parsing of an inverted (`!`) function to return a compile error
+    when for functions that cannot return a boolean result. Expressions such
+    as `$[?!length(@)]` and `$[?!value(@)]` will be rejected. Thanks to Anamul
+    Hoque Emtiaj for the report (#44).
+*   Fixed incorrect results comparing missing and boolean values in filters.
+    Thanks to Anamul Hoque Emtiaj for the report (#45).
+*   Fixed normalized paths to escape the control characters `U+0010` through
+    `U+001F` as `\u0010` through `\u001f` rather than raw characters, as
+    required by [RFC 9535]. Thanks to @Jetttyy777 for the PR (#56).
+*   Fixed the handling of `^` and `$` in regular expressions to behave as
+    normal characters, not start and end of text, per the I-Regexp spec.
+    Exposed by [jsonpath-compliance-test-suite@02b298b].
+*   Fixed the behavior of `match()` to anchor all alternatives in the regular
+    expression between the start end end of the text. In other words,
+    `match("ab|xy")` previously executed as `\Aab|xy\z` but now executes as
+    `\A(?:ab|xy)\z`. Exposed by [jsonpath-compliance-test-suite@e066b04].
+*   Added a maximum subexpression depth check to the parser to raise an error
+    when nesting exceeds 128 levels, avoiding the risk of stack overflow
+    during execution. Thanks to Anamul Hoque Emtiaj for the report (#47).
+
+### 📚 Documentation
+
+*   Added the [Compatibility](README.md#compatibility) section to the
+    [README](README.md) to document divergences from the standard.
+
+  [v0.14.0]: https://github.com/theory/jsonpath/compare/v0.13.1...v0.14.0
+  [RFC 9535]: https://www.rfc-editor.org/rfc/rfc9535.html
+    "RFC 9535 JSONPath: Query Expressions for JSON"
+  [jsonpath-compliance-test-suite@02b298b]: https://github.com/jsonpath-standard/jsonpath-compliance-test-suite/commit/02b298b
+  [jsonpath-compliance-test-suite@e066b04]: https://github.com/jsonpath-standard/jsonpath-compliance-test-suite/commit/[jsonpath-compliance-test-suite@4a57124]: https://github.com/jsonpath-standard/jsonpath-compliance-test-suite/commit/4a57124
+
 ## [v0.13.1] — 2026-11-29
 
 ### 🐞 Bug Fixes
@@ -14,7 +69,7 @@ All notable changes to this project will be documented in this file. It uses the
 *   Fixed nil pointer dereference panic when using functions passed a nil
     regular expression. Thanks to Anamul Hoque Emtiaj for the report.
 
-  [v0.13.1]: https://github.com/theory/jsonpath/compare/v0.12.3...v0.13.1
+  [v0.13.1]: https://github.com/theory/jsonpath/compare/v0.13.0...v0.13.1
 
 ## [v0.13.0] — 2026-11-28
 

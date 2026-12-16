@@ -2,6 +2,7 @@ package openapi3
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -30,12 +31,7 @@ func unmarshal(data []byte, v any, includeOrigin bool, location *url.URL) (*orig
 		file = location.String()
 	}
 
-	// A raw U+0085 is a character to json and a line break to yaml, which
-	// folds it into a space, so a json document holding one is read by the
-	// json path and carries no origins. It is the only character json leaves
-	// raw that yaml breaks a line on: json escapes every other one, U+2028
-	// included, and yaml reads U+00A0 as content.
-	if bytes.Contains(data, []byte("\u0085")) && mayBeJSON(data) {
+	if readAsJSON(data) {
 		if unmarshalJSON(data, v) == nil {
 			return nil, nil
 		}
@@ -60,6 +56,16 @@ func unmarshal(data []byte, v any, includeOrigin bool, location *url.URL) (*orig
 	return nil, unmarshalErrors(jsonErr, yamlErr)
 }
 
+// readAsJSON reports whether data, if it is json, is to be read by the json
+// path even though it parses as yaml. A raw U+0085 is a character to json and
+// a line break to yaml, which folds it into a space, so a json document
+// holding one is read as json and carries no origins. It is the only
+// character json leaves raw that yaml breaks a line on: json escapes every
+// other one, U+2028 included, and yaml reads U+00A0 as content.
+func readAsJSON(data []byte) bool {
+	return bytes.Contains(data, []byte("\u0085")) && mayBeJSON(data)
+}
+
 // mayBeJSON reports whether data could hold a JSON value: whether its first
 // byte past JSON's whitespace can start one. Data that cannot is not tried as
 // JSON, so a YAML document's error is not followed by the JSON parser's
@@ -77,12 +83,22 @@ func unmarshalErrors(jsonErr, yamlErr error) error {
 	return fmt.Errorf("failed to unmarshal data: json error: %w, yaml error: %w", jsonErr, yamlErr)
 }
 
+// parseYAML parses data into root. Documents are UTF-8: the YAML parser would
+// read one starting with a UTF-16 byte order mark as UTF-16, which neither
+// the JSON path nor the line numbers of origins account for.
+func parseYAML(data []byte, root *yaml.Node) error {
+	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+		return errors.New("only UTF-8 documents are supported, not UTF-16")
+	}
+	return yaml.Unmarshal(data, root)
+}
+
 // unmarshalYAML decodes data into v in one parse, straight into the types via
 // UnmarshalYAML, with origins read off the nodes. A JSON document gets origins
 // too, since JSON parses as YAML.
 func unmarshalYAML(data []byte, v any, includeOrigin bool, file string) (*originTree, error) {
 	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	if err := parseYAML(data, &root); err != nil {
 		return nil, err
 	}
 	if err := prepareScalars(&root); err != nil {

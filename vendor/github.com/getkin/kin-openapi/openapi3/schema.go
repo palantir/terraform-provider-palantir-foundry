@@ -784,7 +784,7 @@ func (schema *Schema) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSON(data, &x); err != nil {
 		return unmarshalError(err)
 	}
-	if err := unmarshalJSON(data, &x.Extensions); err != nil {
+	if err := unmarshalExtensions(data, &x.Extensions); err != nil {
 		return unmarshalError(err)
 	}
 
@@ -1355,12 +1355,12 @@ func (schema *Schema) WithMaxProperties(i int64) *Schema {
 }
 
 func (schema *Schema) WithAnyAdditionalProperties() *Schema {
-	schema.AdditionalProperties = AdditionalProperties{Has: Ptr(true)}
+	schema.AdditionalProperties = AdditionalProperties{Has: new(true)}
 	return schema
 }
 
 func (schema *Schema) WithoutAdditionalProperties() *Schema {
-	schema.AdditionalProperties = AdditionalProperties{Has: Ptr(false)}
+	schema.AdditionalProperties = AdditionalProperties{Has: new(false)}
 	return schema
 }
 
@@ -1841,48 +1841,7 @@ func (schema *Schema) validate(ctx context.Context, visited map[*Schema]struct{}
 
 	for _, schemaType := range schema.Type.Slice() {
 		switch schemaType {
-		case TypeBoolean:
-		case TypeNumber:
-			if format := schema.Format; len(format) > 0 {
-				switch format {
-				case "float", "double":
-				default:
-					if _, ok := SchemaNumberFormats[format]; !ok && validationOpts.schemaFormatValidationEnabled {
-						return visited, unsupportedFormat(format)
-					}
-				}
-			}
-		case TypeInteger:
-			if format := schema.Format; len(format) > 0 {
-				switch format {
-				case "int32", "int64":
-				default:
-					if _, ok := SchemaIntegerFormats[format]; !ok && validationOpts.schemaFormatValidationEnabled {
-						return visited, unsupportedFormat(format)
-					}
-				}
-			}
-		case TypeString:
-			if format := schema.Format; len(format) > 0 {
-				switch format {
-				// Supported by OpenAPIv3.0.3:
-				// https://spec.openapis.org/oas/v3.0.3
-				case "byte", "binary", "date", "date-time", "password":
-				// In JSON Draft-07 (not validated yet though):
-				// https://json-schema.org/draft-07/json-schema-release-notes.html#formats
-				case "iri", "iri-reference", "uri-template", "idn-email", "idn-hostname":
-				case "json-pointer", "relative-json-pointer", "regex", "time":
-				// In JSON Draft 2019-09 (not validated yet though):
-				// https://json-schema.org/draft/2019-09/release-notes.html#format-vocabulary
-				case "duration", "uuid":
-				// Defined in some other specification
-				case "email", "hostname", "ipv4", "ipv6", "uri", "uri-reference":
-				default:
-					if _, ok := SchemaStringFormats[format]; !ok && validationOpts.schemaFormatValidationEnabled {
-						return visited, unsupportedFormat(format)
-					}
-				}
-			}
+		case TypeBoolean, TypeNumber, TypeInteger, TypeString:
 		case TypeArray:
 			if schema.Items == nil && !validationOpts.jsonSchema2020ValidationEnabled && len(schema.PrefixItems) == 0 {
 				return visited, newSchemaItemsRequired(schema.Origin)
@@ -1894,6 +1853,19 @@ func (schema *Schema) validate(ctx context.Context, visited map[*Schema]struct{}
 			}
 		default:
 			return visited, newSchemaTypeError(schemaType, schema.Origin)
+		}
+	}
+
+	// `format` only applies to values of the types it is defined for, so it has to be known for one of
+	// the number, integer and string types listed, or for any of them when `type` is omitted.
+	if format := schema.Format; len(format) > 0 && validationOpts.schemaFormatValidationEnabled {
+		anyType := schema.Type.IsEmpty()
+		number := anyType || schema.Type.Includes(TypeNumber)
+		integer := anyType || schema.Type.Includes(TypeInteger)
+		str := anyType || schema.Type.Includes(TypeString)
+		if (number || integer || str) &&
+			!(number && isNumberFormat(format)) && !(integer && isIntegerFormat(format)) && !(str && isStringFormat(format)) {
+			return visited, unsupportedFormat(format)
 		}
 	}
 

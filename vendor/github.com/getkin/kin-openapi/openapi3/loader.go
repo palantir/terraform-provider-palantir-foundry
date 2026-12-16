@@ -57,6 +57,9 @@ type Loader struct {
 	rootDir      string
 	rootLocation string
 
+	// uriCache holds what URIMapCachePerLoader has read for this loader.
+	uriCache map[string][]byte
+
 	visitedPathItemRefs map[string]struct{}
 
 	visitedDocuments map[string]*T
@@ -236,6 +239,14 @@ func (loader *Loader) LoadFromData(data []byte) (*T, error) {
 	return doc, nil
 }
 
+// documentIdentity names the document a location is in, which is the location
+// without its fragment: a document may have no path at all, as urn:x:y has not.
+func documentIdentity(location *url.URL) string {
+	u := *location
+	u.Fragment, u.RawFragment = "", ""
+	return u.String()
+}
+
 // LoadFromDataWithPath takes the OpenAPI document data in bytes and a path where the resolver can find referred
 // elements and returns a *T with all resolved data or an error if unable to load data or resolve refs.
 func (loader *Loader) LoadFromDataWithPath(data []byte, location *url.URL) (*T, error) {
@@ -246,7 +257,7 @@ func (loader *Loader) LoadFromDataWithPath(data []byte, location *url.URL) (*T, 
 func (loader *Loader) loadFromDataWithPathInternal(data []byte, location *url.URL) (*T, error) {
 	if loader.visitedDocuments == nil {
 		loader.visitedDocuments = make(map[string]*T)
-		loader.rootLocation = location.Path
+		loader.rootLocation = documentIdentity(location)
 	}
 	uri := location.String()
 	if doc, ok := loader.visitedDocuments[uri]; ok {
@@ -802,6 +813,12 @@ func applyHeaderRefMetadata(value *Header, component *HeaderRef, isOpenAPI31OrLa
 		return
 	}
 
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
+
 	value.Description = *component.Description
 }
 
@@ -886,6 +903,12 @@ func applyParameterRefMetadata(value *Parameter, component *ParameterRef, isOpen
 	if !isOpenAPI31OrLater || value == nil || component.Description == nil {
 		return
 	}
+
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
 
 	value.Description = *component.Description
 }
@@ -975,6 +998,12 @@ func applyRequestBodyRefMetadata(value *RequestBody, component *RequestBodyRef, 
 		return
 	}
 
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
+
 	value.Description = *component.Description
 }
 
@@ -1049,6 +1078,12 @@ func applyResponseRefMetadata(value *Response, component *ResponseRef, isOpenAPI
 	if !isOpenAPI31OrLater || value == nil || component.Description == nil {
 		return
 	}
+
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
 
 	value.Description = component.Description
 }
@@ -1280,7 +1315,7 @@ func (loader *Loader) resolveSchemaRef(doc *T, component *SchemaRef, documentPat
 	// ref objects but are plain strings that reference schema objects.
 	// Plain schema names like "Dog" are not references and are left alone.
 	if value.Discriminator != nil {
-		inExternalDoc := documentPath != nil && documentPath.Path != "" && documentPath.Path != loader.rootLocation
+		inExternalDoc := documentPath != nil && documentIdentity(documentPath) != loader.rootLocation
 		for _, k := range componentNames(value.Discriminator.Mapping) {
 			v := value.Discriminator.Mapping[k]
 			if !strings.Contains(v.Ref, "/") {
@@ -1373,6 +1408,12 @@ func applySecuritySchemeRefMetadata(value *SecurityScheme, component *SecuritySc
 		return
 	}
 
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
+
 	value.Description = *component.Description
 }
 
@@ -1437,6 +1478,12 @@ func applyExampleRefMetadata(value *Example, component *ExampleRef, isOpenAPI31O
 	if !isOpenAPI31OrLater || value == nil || (component.Summary == nil && component.Description == nil) {
 		return
 	}
+
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
 
 	if component.Summary != nil {
 		value.Summary = *component.Summary
@@ -1572,6 +1619,12 @@ func applyLinkRefMetadata(value *Link, component *LinkRef, isOpenAPI31OrLater bo
 	if !isOpenAPI31OrLater || value == nil || component.Description == nil {
 		return
 	}
+
+	// The target is shared with every other $ref to it: what is written next
+	// to this one applies to a copy, as the Reference Object says.
+	copied := *value
+	value = &copied
+	component.Value = value
 
 	value.Description = *component.Description
 }
@@ -1789,10 +1842,15 @@ func (component *SchemaRef) applyRefSiblings(isOpenAPI31OrLater bool) {
 		schemaCopy.Extensions = extensions
 	}
 	if component.sibling != nil && len(assertions) != 0 {
-		// The siblings sit in the same object as the $ref, so they share its origin.
-		conjunct := Schema{Origin: component.Origin}
+		var conjunct Schema
 		applySiblingSchemaFields(&conjunct, component.sibling, assertions)
-		if !conjunct.IsEmpty() {
+		// Only a conjunct the siblings set nothing on, as when they are all
+		// unknown keywords, is left out. One that merely constrains nothing,
+		// such as a property whose schema has no keyword known, still holds
+		// schemas, and their $refs, to validate and to write out.
+		if !reflect.ValueOf(conjunct).IsZero() {
+			// The siblings sit in the same object as the $ref, so they share its origin.
+			conjunct.Origin = component.Origin
 			allOf := make(SchemaRefs, 0, len(schemaCopy.AllOf)+1)
 			allOf = append(allOf, schemaCopy.AllOf...)
 			schemaCopy.AllOf = append(allOf, &SchemaRef{Value: &conjunct})

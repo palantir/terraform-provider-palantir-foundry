@@ -254,6 +254,12 @@ func decodeAny(node *yaml.Node) (any, error) {
 	return normalizeDecoded(v)
 }
 
+// isStringScalar tells whether a node is a scalar that reads as a string. A
+// scalar with another tag, such as the number in "!0 0", is not one.
+func isStringScalar(node *yaml.Node) bool {
+	return node.Kind == yaml.ScalarNode && node.Tag == strTag
+}
+
 // collectExtensions returns the mapping keys of node that known does not
 // declare, decoded and normalized, along with their names in document order.
 // The names are every undeclared sibling, including x- ones; callers that keep
@@ -266,9 +272,20 @@ func collectExtensions(node *yaml.Node, known map[string]struct{}) (map[string]a
 	var ext map[string]any
 	var names []string
 	for _, kv := range mappingPairs(node) {
+		if k := kv[0]; k.Kind == yaml.MappingNode || k.Kind == yaml.SequenceNode {
+			// As a typed decode does: read as its empty Value, such a key
+			// would be written back as "".
+			return nil, nil, fmt.Errorf("line %d: cannot construct %s into string", k.Line, k.Tag)
+		}
 		key := kv[0].Value
 		if _, ok := known[key]; ok {
 			continue
+		}
+		if key == "$ref" && !isStringScalar(kv[1]) {
+			// A $ref is a directive and must be a string. A scalar with
+			// another tag reads as its text, so keeping the key would write
+			// back a reference the document did not contain.
+			return nil, nil, fmt.Errorf("line %d: $ref must be a string, got %s", kv[1].Line, kv[1].Tag)
 		}
 		v, err := decodeAny(kv[1])
 		if err != nil {
@@ -299,8 +316,7 @@ func normalizeAnyFields(out any) error {
 	if v.Kind() != reflect.Struct {
 		return nil
 	}
-	for i := range v.NumField() {
-		f := v.Field(i)
+	for _, f := range v.Fields() {
 		if !f.CanSet() {
 			continue
 		}
@@ -368,15 +384,14 @@ func targetTypeError[T, S any](err error) error {
 	// Rename in place and hand back the error the decoder gave us. Returning a
 	// different type instead makes the decoder treat this as an error of its
 	// own and prefix it with the position again, once per nesting level.
-	var loadErrs *yaml.LoadErrors
-	if errors.As(err, &loadErrs) {
+	if loadErrs, ok := errors.AsType[*yaml.LoadErrors](err); ok {
 		for _, e := range loadErrs.Errors {
 			e.Message = strings.ReplaceAll(e.Message, shadow, target)
 		}
 		return loadErrs
 	}
-	var typeErr *yaml.TypeError
-	if !errors.As(err, &typeErr) {
+	typeErr, ok := errors.AsType[*yaml.TypeError](err)
+	if !ok {
 		return err
 	}
 	for i, message := range typeErr.Errors {
@@ -639,6 +654,7 @@ func checkAliasCycles(root *yaml.Node) error {
 // Interim: https://github.com/yaml/go-yaml/issues/491 asks for an option to
 // read a mapping key as its text, which removes the retag.
 func nameKeys(n *yaml.Node) error {
+	var seen map[string]int
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k := n.Content[i]
 		if isMergeKey(k) {
@@ -661,6 +677,23 @@ func nameKeys(n *yaml.Node) error {
 			return fmt.Errorf("line %d: mapping key is null, so it names nothing", k.Line)
 		}
 		k.Tag = strTag
+	}
+	// The decoder refuses a key written twice, but a $ref object reads its
+	// $ref and siblings without it, and only a 3.1 document ever looks at
+	// why the siblings failed to decode: in a 3.0 one the duplicate went
+	// unseen, and the document did not survive being written out and read back.
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i]
+		if k.Kind != yaml.ScalarNode || isMergeKey(k) {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]int, len(n.Content)/2)
+		}
+		if line, ok := seen[k.Value]; ok {
+			return fmt.Errorf("line %d: mapping key %q already defined at line %d", k.Line, k.Value, line)
+		}
+		seen[k.Value] = k.Line
 	}
 	return nil
 }
