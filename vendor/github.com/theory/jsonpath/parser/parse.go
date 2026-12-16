@@ -31,8 +31,9 @@ func unexpected(tok token) error {
 }
 
 type parser struct {
-	lex *lexer
-	reg *registry.Registry
+	lex   *lexer
+	reg   *registry.Registry
+	depth uint8
 }
 
 // Parse parses path, a JSONPath query string, into a [spec.PathQuery].
@@ -40,7 +41,7 @@ type parser struct {
 func Parse(reg *registry.Registry, path string) (*spec.PathQuery, error) {
 	lex := newLexer(path)
 	tok := lex.scan()
-	p := parser{lex, reg}
+	p := parser{lex: lex, reg: reg}
 
 	switch tok.tok {
 	case '$':
@@ -134,7 +135,7 @@ func (p *parser) parseDescendant() (*spec.Segment, error) {
 			return nil, err
 		}
 		return spec.Descendant(selectors...), nil
-	case identifier:
+	case identifier, boolTrue, boolFalse, jsonNull:
 		return spec.Descendant(spec.Name(tok.val)), nil
 	case '*':
 		return spec.Descendant(spec.Wildcard()), nil
@@ -247,15 +248,21 @@ func parsePathInt(tok token) (int64, error) {
 // parseSlice parses a slice selector, <start>:<end>:<step>. Returns the
 // parsed SliceSelector.
 func parseSlice(lex *lexer, tok token) (spec.SliceSelector, error) {
-	var args [3]any
+	const argLen = 3
+	var args [argLen]any
 
 	// Parse the three parts: start, end, and step.
 	i := 0
-	for i < 3 {
+Slice:
+	for i < argLen {
 		switch tok.tok {
 		case ':':
 			// Skip to the next index.
 			i++
+			if i == argLen {
+				// Too many colons, error.
+				break Slice
+			}
 		case integer:
 			// Parse the integer.
 			num, err := parsePathInt(tok)
@@ -264,8 +271,8 @@ func parseSlice(lex *lexer, tok token) (spec.SliceSelector, error) {
 			}
 			args[i] = int(num)
 		default:
-			// Nothing else allowed.
-			return spec.SliceSelector{}, unexpected(tok)
+			// Nothing else allowed, error.
+			break Slice
 		}
 
 		// What's next?
@@ -273,6 +280,10 @@ func parseSlice(lex *lexer, tok token) (spec.SliceSelector, error) {
 		if next == ']' || next == ',' {
 			// We've reached the end.
 			return spec.Slice(args[0], args[1], args[2]), nil
+		}
+		if tok.tok == integer && next != ':' {
+			// Nothing else allowed, error.
+			return spec.SliceSelector{}, unexpected(lex.scan())
 		}
 		tok = lex.scan()
 	}
@@ -291,10 +302,36 @@ func (p *parser) parseFilter() (*spec.FilterSelector, error) {
 	return spec.Filter(lor...), nil
 }
 
+// Maximum nested query depth.
+const maxNestingDepth = 128
+
+// Increment the query nesting depth and return an error if exceeds
+// [maxNestingDepth].
+func (p *parser) nest() error {
+	p.depth++
+	if p.depth > maxNestingDepth {
+		return makeError(
+			p.lex.prev,
+			fmt.Sprintf("exceeded maximum nested query depth of %v", maxNestingDepth),
+		)
+	}
+	return nil
+}
+
+// Decrement the query nesting depth.
+func (p *parser) unnest() {
+	p.depth--
+}
+
 // parseLogicalOrExpr parses a [LogicalOrExpr] from lex. A [LogicalOrExpr] is
 // made up of one or more [LogicalAndExpr] (logical-and-expr) separated by
 // "||".
 func (p *parser) parseLogicalOrExpr() (spec.LogicalOr, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer p.unnest()
+
 	lex := p.lex
 	ands := []spec.LogicalAnd{}
 	land, err := p.parseLogicalAndExpr()
@@ -371,6 +408,11 @@ func (p *parser) parseBasicExpr() (spec.BasicExpr, error) {
 			f, err := p.parseFunction(next)
 			if err != nil {
 				return nil, err
+			}
+			if !f.ConvertsTo(spec.FuncLogical) {
+				return nil, makeError(
+					tok, fmt.Sprintf("cannot invert result of %v function", f.ResultType()),
+				)
 			}
 			return spec.NotFunction(f), nil
 		}
@@ -502,6 +544,11 @@ func (p *parser) parseNotParenExpr() (*spec.NotParenExpr, error) {
 // token naming the function. Returns an error if the function is not found in
 // the registry or if arguments are invalid for the function.
 func (p *parser) parseFunction(tok token) (*spec.FuncExpr, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer p.unnest()
+
 	function := p.reg.Get(tok.val)
 	if function == nil {
 		return nil, makeError(tok, fmt.Sprintf("unknown function %v()", tok.val))
@@ -696,6 +743,7 @@ func parseCompOp(lex *lexer) (spec.CompOp, error) {
 // parseSingularQuery parses a [spec.SingularQueryExpr] (singular-query) from
 // lex. A singular query consists only of single-selector nodes.
 func parseSingularQuery(startToken token, lex *lexer) (*spec.SingularQueryExpr, error) {
+	lex.skipBlankSpace()
 	selectors := []spec.Selector{}
 	for {
 		switch lex.r {

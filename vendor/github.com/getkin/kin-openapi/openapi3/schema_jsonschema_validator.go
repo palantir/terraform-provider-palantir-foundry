@@ -274,11 +274,7 @@ func (v *jsonSchemaValidator) validate(settings *schemaValidationSettings, value
 // convertJSONSchemaError converts a jsonschema validation error to OpenAPI SchemaError format.
 // root is the validated value, from which the failing value is looked up.
 func (v *jsonSchemaValidator) convertJSONSchemaError(settings *schemaValidationSettings, err error, root any) error {
-	// TODO: Go 1.26
-	// if err, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
-	// 	return v.formatValidationError(settings, err, "", root)
-	var validationErr *jsonschema.ValidationError
-	if errors.As(err, &validationErr) {
+	if validationErr, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
 		return v.formatValidationError(settings, validationErr, "", root)
 	}
 	return err
@@ -325,8 +321,17 @@ func (v *jsonSchemaValidator) formatValidationError(settings *schemaValidationSe
 
 	// If there are sub-errors, format them too
 	if len(verr.Causes) > 0 {
+		// The library reports the causes in the random order of its maps
+		// of properties: sort them, by where they are and what they say.
+		causes := slices.Clone(verr.Causes)
+		slices.SortStableFunc(causes, func(a, b *jsonschema.ValidationError) int {
+			if c := slices.Compare(a.InstanceLocation, b.InstanceLocation); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Error(), b.Error())
+		})
 		var subErrors MultiError
-		for _, cause := range verr.Causes {
+		for _, cause := range causes {
 			if subErr := v.formatValidationError(settings, cause, path, root); subErr != nil {
 				subErrors = append(subErrors, subErr)
 			}
@@ -398,26 +403,53 @@ func valueAt(root any, location []string) (any, bool) {
 
 // useJSONSchema2020 validates using the JSON Schema 2020-12 validator
 func (schema *Schema) useJSONSchema2020(settings *schemaValidationSettings, value any) error {
+	cache := settings.jsonSchema2020Cache
+	if cache != nil && settings.hasPerValidationFormats() {
+		// The compiled validator closes over these format validators.
+		cache = nil
+	}
+	if cache != nil {
+		if cached, ok := cache.validators.Load(schema); ok {
+			if validator := cached.(*jsonSchemaValidator); validator != nil {
+				return validator.validate(settings, value)
+			}
+			return schema.visitJSON(settings, value)
+		}
+	}
+	validator, err := schema.compileJSONSchema2020(settings)
+	if err != nil {
+		return err
+	}
+	if cache != nil {
+		cache.validators.Store(schema, validator)
+	}
+	if validator == nil {
+		return schema.visitJSON(settings, value)
+	}
+	return validator.validate(settings, value)
+}
+
+// compileJSONSchema2020 returns a nil validator when the built-in validator is to be used instead.
+func (schema *Schema) compileJSONSchema2020(settings *schemaValidationSettings) (*jsonSchemaValidator, error) {
 	usesJSONSchema2020Features := schemaUsesJSONSchema2020Features(schema)
 	validator, err := newJSONSchemaValidator(schema, settings)
 	if err != nil {
 		if !usesJSONSchema2020Features {
-			return schema.visitJSON(settings, value)
+			return nil, nil
 		}
 		// A resolved OpenAPI component reference can be registered above. If a
 		// reference still cannot be resolved, do not silently drop its constraints.
 		// Keep the existing fallback for other compiler limitations (for example,
 		// regex syntax accepted by OpenAPI but rejected by Go's regexp package).
 		if strings.Contains(err.Error(), "json-pointer") && strings.Contains(err.Error(), "not found") {
-			return err
+			return nil, err
 		}
-		return schema.visitJSON(settings, value)
+		return nil, nil
 	}
 	if validator.hasInternalRefs && !usesJSONSchema2020Features {
-		return schema.visitJSON(settings, value)
+		return nil, nil
 	}
-
-	return validator.validate(settings, value)
+	return validator, nil
 }
 
 // schemaUsesJSONSchema2020Features checks the keywords that guard the legacy

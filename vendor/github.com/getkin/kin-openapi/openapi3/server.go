@@ -34,8 +34,16 @@ func (servers Servers) BasePath() (string, error) {
 }
 
 func (servers Servers) MatchURL(parsedURL *url.URL) (*Server, []string, string) {
-	rawURL := parsedURL.String()
-	if i := strings.IndexByte(rawURL, '?'); i >= 0 {
+	// Match the decoded path, as routers do without servers: an encoded
+	// separator must not keep two segments together.
+	u := *parsedURL
+	u.RawPath = ""
+	// Userinfo is no part of a server URL: "http://example.@v3" is host
+	// "v3", not "example.@v3".
+	u.User = nil
+	rawURL := u.String()
+	// Neither the query nor the fragment is part of the path to match.
+	if i := strings.IndexAny(rawURL, "?#"); i >= 0 {
 		rawURL = rawURL[:i]
 	}
 	for _, server := range servers {
@@ -112,7 +120,7 @@ func (server *Server) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSON(data, &x); err != nil {
 		return unmarshalError(err)
 	}
-	if err := unmarshalJSON(data, &x.Extensions); err != nil {
+	if err := unmarshalExtensions(data, &x.Extensions); err != nil {
 		return unmarshalError(err)
 	}
 	delete(x.Extensions, "url")
@@ -322,7 +330,7 @@ func (serverVariable *ServerVariable) UnmarshalJSON(data []byte) error {
 	if err := unmarshalJSON(data, &x); err != nil {
 		return unmarshalError(err)
 	}
-	if err := unmarshalJSON(data, &x.Extensions); err != nil {
+	if err := unmarshalExtensions(data, &x.Extensions); err != nil {
 		return unmarshalError(err)
 	}
 	delete(x.Extensions, "enum")

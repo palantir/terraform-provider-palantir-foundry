@@ -2,6 +2,7 @@ package openapi3
 
 import (
 	"context"
+	"net/url"
 	"path"
 	"strings"
 )
@@ -45,11 +46,23 @@ func DefaultRefNameResolver(doc *T, ref ComponentRef) string {
 		nameInRoot = strings.TrimPrefix(nameInRoot, "#")
 
 		rootCompURI := copyURI(doc.url)
+		if rootCompURI == nil {
+			rootCompURI = &url.URL{}
+		}
 		rootCompURI.Fragment = nameInRoot
 		name = rootCompURI
 	}
 
 	filePath, componentPath := name.Path, name.Fragment
+	// A document named by no path, such as urn:x:y or http://example.com, is
+	// not the root document: name it by what it has, or its components would
+	// take the names of the root's.
+	if filePath == "" && (doc.url == nil || name.Opaque != doc.url.Opaque || name.Host != doc.url.Host) {
+		filePath = name.Opaque
+		if filePath == "" {
+			filePath = name.Host
+		}
+	}
 
 	// Cut out the "#/components/<type>" to make the names shorter.
 	// XXX(percivalalb): This might cause collisions but is worth the brevity.
@@ -366,8 +379,7 @@ func (doc *T) derefSchemaRef(s *SchemaRef, refNameResolver RefNameResolver, pare
 	// applied. Each schema in it is either the target's, which lives where the
 	// $ref points, or the siblings', which live next to the $ref, in the
 	// document of its parent. The siblings are what gets written out next to
-	// the $ref, even those Value left out, such as a conjunct that constrains
-	// nothing.
+	// the $ref.
 	doc.derefSchema(s.target, refNameResolver, isExternal || parentIsExternal)
 	doc.derefSchema(s.sibling, refNameResolver, parentIsExternal)
 	return
@@ -498,7 +510,9 @@ func (doc *T) derefPaths(paths map[string]*PathItem, refNameResolver RefNameReso
 		if ops == nil {
 			continue
 		}
-		pathIsExternal := isExternalRef(ops.Ref, parentIsExternal)
+		// A path item written inline, as in a callback, has no $ref of its own but
+		// lives where its parent does.
+		pathIsExternal := parentIsExternal || isExternalRef(ops.Ref, parentIsExternal)
 		// inline full operations
 		ops.Ref = ""
 

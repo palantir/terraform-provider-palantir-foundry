@@ -51,7 +51,8 @@ const (
 	FormatOfStringDate = `^[0-9]{4}-(0[1-9]|10|11|12)-(0[1-9]|[12][0-9]|3[01])$`
 
 	// FormatOfStringDateTime is a RFC3339 date-time format regexp, for example "2017-07-21T17:32:28Z".
-	FormatOfStringDateTime = `^[0-9]{4}-(0[1-9]|10|11|12)-(0[1-9]|[12][0-9]|3[01])T([0-1][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?(Z|(\+|-)([0-1][0-9]|2[0-3]):[0-5][0-9])$`
+	// RFC 3339 section 5.6 allows the "T" and "Z" separators to alternatively be lowercase.
+	FormatOfStringDateTime = `^[0-9]{4}-(0[1-9]|10|11|12)-(0[1-9]|[12][0-9]|3[01])[Tt]([0-1][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?([Zz]|(\+|-)([0-1][0-9]|2[0-3]):[0-5][0-9])$`
 )
 
 func init() {
@@ -163,6 +164,48 @@ func DefineIntegerFormatValidator(name string, validator IntegerFormatValidator)
 	SchemaIntegerFormats[name] = validator
 }
 
+func isNumberFormat(format string) bool {
+	switch format {
+	case "float", "double":
+		return true
+	}
+	_, ok := SchemaNumberFormats[format]
+	return ok
+}
+
+func isIntegerFormat(format string) bool {
+	switch format {
+	case "int32", "int64":
+		return true
+	}
+	_, ok := SchemaIntegerFormats[format]
+	return ok
+}
+
+func isStringFormat(format string) bool {
+	switch format {
+	// Supported by OpenAPIv3.0.3:
+	// https://spec.openapis.org/oas/v3.0.3
+	case "byte", "binary", "date", "date-time", "password":
+		return true
+	// In JSON Draft-07 (not validated yet though):
+	// https://json-schema.org/draft-07/json-schema-release-notes.html#formats
+	case "iri", "iri-reference", "uri-template", "idn-email", "idn-hostname":
+		return true
+	case "json-pointer", "relative-json-pointer", "regex", "time":
+		return true
+	// In JSON Draft 2019-09 (not validated yet though):
+	// https://json-schema.org/draft/2019-09/release-notes.html#format-vocabulary
+	case "duration", "uuid":
+		return true
+	// Defined in some other specification
+	case "email", "hostname", "ipv4", "ipv6", "uri", "uri-reference":
+		return true
+	}
+	_, ok := SchemaStringFormats[format]
+	return ok
+}
+
 // DefineStringFormat defines a regexp pattern for a given string format
 //
 // Deprecated: Use openapi3.DefineStringFormatValidator(name, NewRegexpFormatValidator(pattern)) instead.
@@ -189,6 +232,11 @@ func NewIPValidator(isIPv4 bool) FormatValidator[string] {
 		}
 		if !isIPv4 && !addr.Is6() {
 			return newSchemaError(nil, ip).withReason("Not an IPv6 address (it's IPv4)")
+		}
+		// netip.ParseAddr accepts a scoped address such as "fe80::1%eth0", but a zone
+		// is not part of the address syntax of RFC 4291, section 2.2.
+		if addr.Zone() != "" {
+			return newSchemaError(nil, ip).withReason("Not an IPv6 address (it has a zone)")
 		}
 		return nil
 	}}
